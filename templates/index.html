@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
+  <title>Relief Bench — terrain to print</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet-draw@1.0.4/dist/leaflet.draw.css" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}" />
+  <style>
+    /* Keep the configuration panel usable while the 3D viewer is open. */
+    body.viewing #panel {
+      opacity: 1 !important;
+      filter: none !important;
+      pointer-events: auto !important;
+      position: relative;
+      z-index: 1000;
+    }
+    body.viewing #panel * { pointer-events: auto !important; }
+    .tune-range { width: 100%; accent-color: #3a6b4f; cursor: pointer; }
+    .tune { display: flex; flex-direction: column; gap: 2px; }
+    .tool:disabled, .tool.is-disabled { opacity: 0.4; cursor: not-allowed; pointer-events: none; }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+
+  <div class="search">
+    <form id="searchForm" autocomplete="off">
+      <svg class="search__icon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+        <g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+          <circle cx="11" cy="11" r="6.5" /><path d="M16 16l4.5 4.5" />
+        </g>
+      </svg>
+      <input id="searchInput" type="text" placeholder="Jump to a place…" />
+      <button type="submit">Go</button>
+    </form>
+    <div id="searchStatus" class="search__status"></div>
+  </div>
+
+  <div id="viewer" hidden>
+    <canvas id="viewerCanvas"></canvas>
+    <div class="vbar">
+      <button id="vClose" class="vbtn vbtn--back" title="Back to map">‹ Map</button>
+      <div class="vbar__spacer"></div>
+      <button id="vReset" class="vbtn" title="Reset view">Recenter</button>
+      <button id="vSpin" class="vbtn" title="Auto-rotate">Spin</button>
+      <button id="vWire" class="vbtn" title="Wireframe">Wire</button>
+      <button id="vExport" class="vbtn vbtn--solid" title="Export multicolor 3MF for Bambu Studio">Bambu 3MF</button>
+      <button id="vDownload" class="vbtn" title="Download STL">STL</button>
+    </div>
+    <div id="viewerLegend" class="vlegend"></div>
+  </div>
+
+  <header class="brand">
+    <div class="brand__mark" aria-hidden="true">
+      <svg viewBox="0 0 40 40" width="36" height="36">
+        <g fill="none" stroke="currentColor" stroke-width="1.4">
+          <path d="M3 28 Q12 24 20 27 T37 25" />
+          <path d="M3 22 Q13 16 21 20 T37 18" />
+          <path d="M5 16 Q14 9 22 13 T35 12" opacity="0.7" />
+          <path d="M9 11 Q16 6 22 8" opacity="0.5" />
+        </g>
+      </svg>
+    </div>
+    <div class="brand__text">
+      <span class="brand__name">Relief Bench</span>
+      <span class="brand__sub">topographic print studio</span>
+    </div>
+  </header>
+
+  <section class="card" id="panel">
+    <div class="card__rule"><span>survey card</span></div>
+
+    <div class="field">
+      <label class="field__label">Source</label>
+      <div class="seg seg--wrap" id="dataset">
+        <button data-val="usgs10m" class="seg__btn is-on">USGS 10m</button>
+        <button data-val="cop30" class="seg__btn">Copernicus 30m</button>
+        <button data-val="aw3d30" class="seg__btn">AW3D30 30m</button>
+        <button data-val="terrarium" class="seg__btn">Global (no key)</button>
+      </div>
+      <p class="hint" id="datasetHint">3DEP, United States only.</p>
+    </div>
+
+    <div class="field" id="shapeField">
+      <label class="field__label">Shape</label>
+      <div class="tools" id="tools">
+        <button data-tool="rectangle" class="tool">Square</button>
+        <button data-tool="circle" class="tool">Circle</button>
+        <button data-tool="polygon" class="tool">Polygon</button>
+        <button data-tool="clear" class="tool tool--ghost">Clear</button>
+      </div>
+    </div>
+
+    <div class="field">
+      <label class="field__label">Vertical exaggeration <em id="exagVal">2.0×</em></label>
+      <input type="range" id="exag" min="1" max="6" step="0.1" value="2" />
+    </div>
+
+    <div class="grid2">
+      <div class="field">
+        <label class="field__label">Longest side</label>
+        <div class="num"><input type="number" id="sizeMm" min="40" max="300" step="5" value="150" /><span>mm</span></div>
+      </div>
+      <div class="field">
+        <label class="field__label">Base plate</label>
+        <div class="num"><input type="number" id="baseMm" min="0" max="15" step="0.2" value="2" /><span>mm</span></div>
+      </div>
+    </div>
+
+    <div class="field" id="scaleField">
+      <label class="field__label">Scale</label>
+      <div class="seg seg--two" id="scaleMode">
+        <button data-val="fit" class="seg__btn is-on">Fit to size</button>
+        <button data-val="fixed" class="seg__btn">Fixed scale</button>
+      </div>
+      <div class="num" id="scaleDenomWrap" style="display:none;margin-top:6px;">
+        <span>1 :</span><input type="number" id="scaleDenom" min="500" max="5000000" step="500" value="100000" />
+      </div>
+      <p class="hint" id="scaleHint" style="display:none;">At a fixed scale a smaller region prints smaller, at the same scale as a larger one. 1:100000 ≈ 1&nbsp;km per 10&nbsp;mm.</p>
+    </div>
+
+    <div class="field">
+      <label class="field__label"><input type="checkbox" id="tileMode" style="vertical-align:middle;margin-right:6px;">Tile mode (tongue &amp; groove)</label>
+      <div id="tileOpts" style="display:none;">
+        <div class="num" style="margin-top:6px;"><span>Plate</span><input type="number" id="baseplateMm" min="40" max="300" step="5" value="200" /><span>mm sq</span></div>
+        <div class="seg seg--two" id="tileScaleMode" style="margin-top:6px;">
+          <button data-val="auto" class="seg__btn is-on">Scale: auto (zoom)</button>
+          <button data-val="fixed" class="seg__btn">Fixed 1:N</button>
+        </div>
+        <div class="num" id="tileDenomWrap" style="display:none;margin-top:6px;">
+          <span>1 :</span><input type="number" id="tileDenom" min="500" max="5000000" step="500" value="100000" />
+        </div>
+        <p class="hint" id="tileScaleReadout"></p>
+        <p class="hint" id="tileHint">Click grid cells to pick plates. Select several to set one shared base elevation across the set; the active (solid) cell is the plate the Generate button builds. Edges set which sides interlock; matching tiles need a tongue on one side and a groove on the neighbour's.</p>
+        <div class="tg-edges">
+          <span>N</span><select id="edge-n" class="tg-sel"><option value="tongue">tongue</option><option value="groove">groove</option><option value="key">key</option><option value="flat">flat</option></select>
+          <span>E</span><select id="edge-e" class="tg-sel"><option value="tongue">tongue</option><option value="groove">groove</option><option value="key">key</option><option value="flat">flat</option></select>
+          <span>S</span><select id="edge-s" class="tg-sel"><option value="tongue">tongue</option><option value="groove" selected>groove</option><option value="key">key</option><option value="flat">flat</option></select>
+          <span>W</span><select id="edge-w" class="tg-sel"><option value="tongue">tongue</option><option value="groove" selected>groove</option><option value="key">key</option><option value="flat">flat</option></select>
+        </div>
+        <div class="num" style="margin-top:6px;">
+          <button type="button" id="downloadKey" class="seg__btn" title="Download the hourglass key STL for this plate size">Download hourglass key STL</button>
+        </div>
+        <p class="hint">A "key" edge cuts a bowtie slot in the plate underside. Set both neighbours' shared edge to "key", print one key, and slide it across the seam to lock the plates. One key fits every keyed edge at this plate size.</p>
+        <div class="num" style="margin-top:8px;">
+          <span>Corner fillet</span><input type="number" id="filletMm" min="0" max="20" step="0.5" value="0" /><span>mm</span>
+        </div>
+        <div class="num" style="margin-top:6px;">
+          <span>Edge bevel</span><input type="number" id="bevelMm" min="0" max="10" step="0.5" value="0" /><span>mm</span>
+        </div>
+        <div class="tg-edges" id="bevelEdges" style="margin-top:4px;">
+          <label><input type="checkbox" class="bevel-edge" value="n">N</label>
+          <label><input type="checkbox" class="bevel-edge" value="e">E</label>
+          <label><input type="checkbox" class="bevel-edge" value="s">S</label>
+          <label><input type="checkbox" class="bevel-edge" value="w">W</label>
+        </div>
+        <p class="hint">Bevel applies to flat edges only; jointed (tongue/groove) edges keep their full profile so plates still mate.</p>
+        <div class="num" style="margin-top:6px;">
+          <span>Shared base elevation</span><input type="number" id="datumM" step="1" placeholder="auto" /><span>m</span>
+          <button type="button" id="pinDatum" class="seg__btn" title="Pin from the last generated tile">pin</button>
+        </div>
+        <p class="hint" id="datumAuto"></p>
+        <p class="hint">Set the same base elevation on every plate in a set so neighbours align vertically without lifting one in your slicer. Generate one plate, hit pin, then keep it for the rest.</p>
+      </div>
+    </div>
+
+    <div class="field">
+      <label class="field__label">Resolution</label>
+      <div class="seg seg--three" id="res">
+        <button data-val="320" class="seg__btn">Draft</button>
+        <button data-val="700" class="seg__btn is-on">Standard</button>
+        <button data-val="1100" class="seg__btn">Fine</button>
+      </div>
+    </div>
+
+    <div class="field">
+      <label class="field__label">Overlay relief</label>
+      <div class="seg seg--two" id="reliefStyle">
+        <button data-val="emboss" class="seg__btn is-on">Emboss (raised)</button>
+        <button data-val="inset" class="seg__btn">Inset (carved)</button>
+      </div>
+    </div>
+
+    <div class="field">
+      <label class="field__label"><span id="biomeLabel">Biome emboss height</span> (all) <em id="biomeVal">0.4 mm</em></label>
+      <input type="range" id="biomeMm" min="0.1" max="2" step="0.05" value="0.4" />
+    </div>
+
+    <div class="field">
+      <label class="field__label"><span id="featureLabel">Feature emboss height</span> (all) <em id="featureVal">0.4 mm</em></label>
+      <input type="range" id="featureMm" min="0.1" max="2" step="0.05" value="0.4" />
+      <p class="hint">Bulk sliders. Per-overlay height (mm) and width (m) are set in each row below.</p>
+    </div>
+
+    <div class="grid2">
+      <div class="field">
+        <label class="field__label">Base / land color</label>
+        <input type="color" class="swatch swatch--wide" data-for="terrain" value="#b8a279" />
+      </div>
+      <div class="field">
+        <label class="field__label">Fill bare land</label>
+        <div class="lyr lyr--ground">
+          <input type="checkbox" id="groundFill">
+          <input type="color" class="swatch" data-for="ground" value="#9aa873">
+          <label for="groundFill">empty biome</label>
+          <span class="tune"><input type="number" class="tune-h" data-for="ground" min="0.1" max="3" step="0.05" value="0.4" title="height (mm)"></span>
+        </div>
+      </div>
+    </div>
+
+    <div class="field">
+      <label class="field__label">Overlays for multicolor <span class="tune-key">w·mm / h·mm</span></label>
+      <div class="layers" id="layers">
+        <div class="lyr" data-group="feature"><input type="checkbox" id="ly-buildings" value="buildings"><input type="color" class="swatch" data-for="buildings" value="#c0563a"><label for="ly-buildings">Buildings</label></div>
+        <div class="lyr" data-group="feature"><input type="checkbox" id="ly-roads" value="roads" checked><input type="color" class="swatch" data-for="roads" value="#2c2c2c"><label for="ly-roads">Roads</label><span class="tune"><input type="number" class="tune-w" data-for="roads" min="0.2" max="10" step="0.1" value="0.8" title="width (mm)"><input type="number" class="tune-h" data-for="roads" min="0.1" max="3" step="0.05" value="0.4" title="height (mm)"></span></div>
+        <div class="lyr" data-group="feature"><input type="checkbox" id="ly-railways" value="railways"><input type="color" class="swatch" data-for="railways" value="#6b5840"><label for="ly-railways">Railways</label><span class="tune"><input type="number" class="tune-w" data-for="railways" min="0.2" max="10" step="0.1" value="0.7" title="width (mm)"><input type="number" class="tune-h" data-for="railways" min="0.1" max="3" step="0.05" value="0.4" title="height (mm)"></span></div>
+        <div class="lyr" data-group="feature"><input type="checkbox" id="ly-paths" value="paths" checked><input type="color" class="swatch" data-for="paths" value="#8a6d3b"><label for="ly-paths">Trails &amp; paths</label><span class="tune"><input type="number" class="tune-w" data-for="paths" min="0.2" max="10" step="0.1" value="0.5" title="width (mm)"><input type="number" class="tune-h" data-for="paths" min="0.1" max="3" step="0.05" value="0.4" title="height (mm)"></span></div>
+        <div class="lyr" data-group="feature"><input type="checkbox" id="ly-rivers" value="rivers" checked><input type="color" class="swatch" data-for="rivers" value="#3f7d8c"><label for="ly-rivers">Rivers</label><span class="tune"><input type="number" class="tune-w" data-for="rivers" min="0.2" max="10" step="0.1" value="0.8" title="width (mm)"><input type="number" class="tune-h" data-for="rivers" min="0.1" max="3" step="0.05" value="0.4" title="height (mm)"></span></div>
+        <div class="lyr" data-group="feature"><input type="checkbox" id="ly-lakes" value="lakes" checked><input type="color" class="swatch" data-for="lakes" value="#2f6d8c"><label for="ly-lakes">Lakes</label><span class="tune"><input type="number" class="tune-h" data-for="lakes" min="0.1" max="3" step="0.05" value="0.4" title="height (mm)"></span></div>
+        <div class="lyr" data-group="feature"><input type="checkbox" id="ly-ocean" value="ocean"><input type="color" class="swatch" data-for="ocean" value="#1f5d72"><label for="ly-ocean">Ocean</label><span class="tune"><input type="number" class="tune-h" data-for="ocean" min="0.1" max="3" step="0.05" value="0.4" title="height (mm)"></span></div>
+        <div class="lyr" data-group="biome"><input type="checkbox" id="ly-forests" value="forests" checked><input type="color" class="swatch" data-for="forests" value="#3a6b4f"><label for="ly-forests">Forests</label><span class="tune"><input type="number" class="tune-h" data-for="forests" min="0.1" max="3" step="0.05" value="0.4" title="height (mm)"></span></div>
+        <div class="lyr" data-group="biome"><input type="checkbox" id="ly-grassland" value="grassland"><input type="color" class="swatch" data-for="grassland" value="#8fae5d"><label for="ly-grassland">Grassland</label><span class="tune"><input type="number" class="tune-h" data-for="grassland" min="0.1" max="3" step="0.05" value="0.4" title="height (mm)"></span></div>
+        <div class="lyr" data-group="biome"><input type="checkbox" id="ly-parks" value="parks"><input type="color" class="swatch" data-for="parks" value="#6fae7a"><label for="ly-parks">Parks</label><span class="tune"><input type="number" class="tune-h" data-for="parks" min="0.1" max="3" step="0.05" value="0.4" title="height (mm)"></span></div>
+        <div class="lyr" data-group="biome"><input type="checkbox" id="ly-farmland" value="farmland"><input type="color" class="swatch" data-for="farmland" value="#d6c36a"><label for="ly-farmland">Farmland</label><span class="tune"><input type="number" class="tune-h" data-for="farmland" min="0.1" max="3" step="0.05" value="0.4" title="height (mm)"></span></div>
+        <div class="lyr" data-group="biome"><input type="checkbox" id="ly-wetland" value="wetland"><input type="color" class="swatch" data-for="wetland" value="#5f8a72"><label for="ly-wetland">Wetland</label><span class="tune"><input type="number" class="tune-h" data-for="wetland" min="0.1" max="3" step="0.05" value="0.4" title="height (mm)"></span></div>
+        <div class="lyr" data-group="biome"><input type="checkbox" id="ly-beach" value="beach"><input type="color" class="swatch" data-for="beach" value="#e6d2a0"><label for="ly-beach">Beach</label><span class="tune"><input type="number" class="tune-h" data-for="beach" min="0.1" max="3" step="0.05" value="0.4" title="height (mm)"></span></div>
+        <div class="lyr" data-group="biome"><input type="checkbox" id="ly-snow" value="snow"><input type="color" class="swatch" data-for="snow" value="#dfe7ec"><label for="ly-snow">Snow &amp; ice</label><span class="tune"><input type="number" class="tune-h" data-for="snow" min="0.1" max="3" step="0.05" value="0.4" title="height (mm)"></span></div>
+        <div class="lyr" data-group="biome"><input type="checkbox" id="ly-deserts" value="deserts"><input type="color" class="swatch" data-for="deserts" value="#cda86a"><label for="ly-deserts">Deserts</label><span class="tune"><input type="number" class="tune-h" data-for="deserts" min="0.1" max="3" step="0.05" value="0.4" title="height (mm)"></span></div>
+      </div>
+      <p class="hint">Each overlay exports as its own STL, aligned to a shared origin. Colors set the preview and the legend.</p>
+      <p class="hint">Adjust any height or width slider, then Apply to rebuild from the cached data without re-fetching.</p>
+      <div style="display:flex;gap:8px;margin-top:8px;">
+        <button type="button" id="applyChanges" class="go" disabled style="flex:1;">Apply changes</button>
+        <button type="button" id="resetTune" class="tool tool--ghost">Reset</button>
+      </div>
+      <button type="button" id="updateFeatures" class="tool tool--ghost" disabled style="margin-top:6px;width:100%;">Update features (re-fetch OSM)</button>
+      <p class="hint">Overpass can return nothing on a slow mirror. Update features retries the fetch on the cached terrain, no re-sampling.</p>
+    </div>
+
+    <div class="readout" id="readout">
+      <div><span>area</span><b id="roArea">—</b></div>
+      <div><span>bounds</span><b id="roBounds">draw a shape</b></div>
+    </div>
+
+    <div class="grid2">
+      <div class="field">
+        <label class="field__label">Tile name</label>
+        <input type="text" id="tileName" placeholder="auto (unique)" />
+      </div>
+      <div class="field">
+        <label class="field__label">Export format</label>
+        <div class="seg seg--three" id="exportFormat">
+          <button data-val="zip" class="seg__btn is-on" title="Per-layer STLs plus a combined STL">Layers + combined</button>
+          <button data-val="stl" class="seg__btn" title="One STL with every feature merged">Single STL</button>
+          <button data-val="3mf" class="seg__btn" title="One 3MF, colored named objects">3MF</button>
+        </div>
+      </div>
+    </div>
+
+    <button id="go" class="go" disabled>Generate STL</button>
+    <p class="status" id="status"></p>
+  </section>
+
+  <script>window.HAS_AW3D30 = {{ 'true' if has_aw3d30 else 'false' }};</script>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://unpkg.com/leaflet-draw@1.0.4/dist/leaflet.draw.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="https://unpkg.com/three@0.128.0/examples/js/loaders/STLLoader.js"></script>
+  <script src="https://unpkg.com/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+  <script src="{{ url_for('static', filename='js/viewer.js') }}"></script>
+  <script src="{{ url_for('static', filename='js/app.js') }}"></script>
+</body>
+</html>
